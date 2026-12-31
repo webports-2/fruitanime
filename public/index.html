@@ -200,23 +200,6 @@ body.detail>#searchbar{display:none}
 @media(max-width:700px){:root{--side:48px}}
 #menu label{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 8px;font-size:12px}
 #playerColor{width:34px;height:24px;padding:0;background:none;cursor:pointer}
-
-/* layout */
-main{padding:0 3vw 40px}
-#hero{margin:12px 0 0;min-height:min(70vh,640px);padding:32px 3vw 28px;border:1px solid #ffffff1f;border-radius:32px;overflow:hidden}
-#hero+h2{margin-top:32px}
-#hero h3{text-transform:uppercase;letter-spacing:-.02em}
-#hero button{border-radius:12px}
-#hero .dots{align-self:center}
-#hero .dots button{width:8px;height:8px;padding:0;border-radius:8px}
-#hero .dots button[aria-current=true]{width:28px}
-main h2{display:flex;align-items:center;gap:14px;text-transform:uppercase;font-size:1.05rem;letter-spacing:.12em}
-main h2::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,#ffffff40,transparent)}
-.art,.card[data-rank] .art{border-radius:10px;border:1px solid #ffffff1a}
-#searchbar{display:flex;justify-content:center}
-#searchbar[hidden]{display:none}
-body.detail>#searchbar{display:none}
-#find{border-radius:14px;padding:14px 22px}
 </style>
 </head>
 <body>
@@ -701,18 +684,10 @@ function episodes(item, d) {
   };
   select.onchange = loadEps;
   search.oninput = () => { query = search.value.toLowerCase(); draw(); };
-  const asList = btn('', 'list', '', () => view(!strip.classList.contains('list')));
-  const savedListView = !!store('epListView');
-  const view = on => {
-    store('epListView', !!on);
-    strip.classList.toggle('list', on);
-    asList.setAttribute('aria-pressed', on);
-    
-  };
-  view(savedListView);
+  strip.classList.add('list');
   const tools = box('tools', search,
     btn('', 'search', '', () => { search.hidden = !search.hidden; if (search.hidden) { search.value = query = ''; draw(); } else search.focus(); }),
-    btn('', 'sort', '', () => { reversed = !reversed; draw(); }), asList);
+    btn('', 'sort', '', () => { reversed = !reversed; draw(); }));
   if (seasons.length) loadEps(); else strip.textContent = 'No episodes listed.';
   return box('ds', box('sh', box('st', select, count), tools), strip);
 }

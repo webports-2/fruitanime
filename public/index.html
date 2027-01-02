@@ -1328,10 +1328,10 @@ setPlayerColor(store('playerColor') || '#ffffff');
 $('playerColor').oninput = e => { setPlayerColor(e.target.value); store('playerColor', e.target.value); };
 </script>
 <style>
-#skipBtn{position:absolute;right:20px;bottom:104px;z-index:35;font:700 14px/1 inherit;font-family:inherit;color:#06070a;background:#fff;border:0;border-radius:8px;padding:12px 18px;cursor:pointer;box-shadow:0 6px 20px #0009}
+#skipBtn{position:absolute;right:20px;bottom:104px;z-index:35;font-family:inherit;font-size:12px;font-weight:700;line-height:1;color:#06070a;background:#fff;border:0;border-radius:6px;padding:7px 11px;cursor:pointer;box-shadow:0 6px 20px #0009}
 #skipBtn[hidden]{display:none}
 #stage.previewing #skipBtn{visibility:hidden}
-#seek i .skipMark{position:absolute;top:0;bottom:0;background:#ffd60a;pointer-events:none}
+#seek i .skipMark{position:absolute;top:0;bottom:0;background:#9a9da3;pointer-events:none}
 </style>
 <script>
 // Anime skip intro / outro. Times come from AniSkip (keyed by MyAnimeList ID); AniList supplies that ID.

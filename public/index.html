@@ -120,7 +120,10 @@ main.typing *{animation:none!important}
 .player-bar .back{cursor:pointer;color:var(--mute);background:var(--panel);border:1px solid #2a2d34;border-radius:50%;width:36px;height:36px;padding:0;display:inline-flex;align-items:center;justify-content:center}
 .player-bar .back:hover{color:var(--text)}
 .player-bar .now-playing{font-size:.95rem;font-weight:700;color:var(--text)}
-.player-bar .status{margin-left:auto;font-size:.85rem;color:var(--mute)}
+.player-bar .status{display:none!important}
+#serverWrap{display:none!important}
+.player-bar{transition:opacity .25s,transform .25s}
+.player-overlay.top-hidden .player-bar{opacity:0;transform:translateY(-110%);pointer-events:none}
 .player-content{flex:1;position:relative;background:#000;min-height:0}
 #stage{position:absolute;inset:0;background:#000;color:#fff;overflow:hidden}
 #stage video{display:block;width:100%;height:100%;background:#000}
@@ -230,6 +233,8 @@ body.detail>#searchbar{display:none}
         <button id="play" aria-label="Play"><svg viewBox="0 0 24 24"><path d="M8 5.500v13l10.500-6.500z"/></svg></button>
         <button id="back" aria-label="Back 10 seconds"><svg viewBox="0 0 24 24"><path d="M11 7v10l-7-5zM20 7v10l-7-5z"/></svg></button>
         <button id="fwd" aria-label="Skip 10 seconds"><svg viewBox="0 0 24 24"><path d="M4 7v10l7-5zM13 7v10l7-5z"/></svg></button>
+        <button id="skipIntro" type="button" hidden>Skip Intro</button>
+        <button id="skipOutro" type="button" hidden>Skip Outro</button>
         <button id="mute" aria-label="Mute"><svg viewBox="0 0 24 24"><path d="M4 9.500h3l5-4v13l-5-4H4z"/><path fill="none" d="M15.500 9q2.500 3 0 6M18.500 6.500q4.500 5.500 0 11"/></svg></button>
         <div id="vol" class="track" role="slider" tabindex="0" aria-label="Volume"><i></i></div>
         <span id="time">0:00 / 0:00</span>
@@ -720,8 +725,10 @@ function savePrefs(patch) {
     $('time').textContent = t; $('seek').setAttribute('aria-valuetext', t);
     pct($('seek'), dur ? v.currentTime / dur : 0);
   };
-  let hide, click;
-  const wake = () => { stage.classList.remove('idle'); clearTimeout(hide); hide = setTimeout(() => { if (!v.paused && $('serverMenu').hidden && $('menu').hidden) stage.classList.add('idle'); }, 2500); };
+  let hide, click, topHide;
+  const overlay = $('playerOverlay');
+  const showTopBar = () => { overlay.classList.remove('top-hidden'); clearTimeout(topHide); topHide = setTimeout(() => { if ($('playerOverlay').classList.contains('active')) overlay.classList.add('top-hidden'); }, 2500); };
+  const wake = () => { stage.classList.remove('idle'); showTopBar(); clearTimeout(hide); hide = setTimeout(() => { if (!v.paused && $('serverMenu').hidden && $('menu').hidden) stage.classList.add('idle'); }, 2500); };
   const pop = t => { const p = $('pop'); p.textContent = t; p.classList.remove('go'); void p.offsetWidth; p.classList.add('go'); wake(); };
   const tap = () => { if (!loaded()) return; pop(v.paused ? 'Play' : 'Pause'); v.paused ? v.play().catch(() => {}) : v.pause(); };
   const jump = n => { if (!loaded()) return; v.currentTime = Math.max(0, v.currentTime + n); pop((n > 0 ? '+' : '−') + Math.abs(n) + 's'); };
@@ -753,6 +760,16 @@ function savePrefs(patch) {
   $('mute').style.opacity = v.muted || !v.volume ? .4 : 1;
 
   stage.onpointermove = stage.onpointerdown = wake;
+  document.addEventListener('pointermove', e => { if (overlay.classList.contains('active') && e.clientY <= 60) showTopBar(); });
+  $('playerClose').addEventListener('click', () => { overlay.classList.remove('top-hidden'); clearTimeout(topHide); });
+  let detectedSkipTimes = { op: null, ed: null };
+  const setSkipButtons = () => {
+    $('skipIntro').hidden = !detectedSkipTimes.op;
+    $('skipOutro').hidden = !detectedSkipTimes.ed;
+  };
+  $('skipIntro').onclick = () => { const t = detectedSkipTimes.op; if (loaded() && t) { v.currentTime = Math.min(t.end, Number.isFinite(v.duration) ? v.duration : t.end); pop('Intro skipped'); } };
+  $('skipOutro').onclick = () => { const t = detectedSkipTimes.ed; if (loaded() && t) { v.currentTime = Math.min(t.end, Number.isFinite(v.duration) ? v.duration : t.end); pop('Outro skipped'); } };
+  setSkipButtons();
   stage.addEventListener('focusin', wake);
   v.onclick = () => { clearTimeout(click); click = setTimeout(tap, 220); };
   v.ondblclick = e => { clearTimeout(click); const r = v.getBoundingClientRect(), x = (e.clientX - r.left) / r.width; x < .33 ? jump(-10) : x > .67 ? jump(10) : full(); };
@@ -813,7 +830,6 @@ let currentStream = null;
 
 function cleanupPlayer() {
   const video = $('videoPlayer');
-  if (video._clearBufferTimers) { video._clearBufferTimers(); video._clearBufferTimers = null; }
   video.pause();
   video.removeAttribute('src');
   video.load();
@@ -970,47 +986,16 @@ function playStream(stream, idx, auto = false, resumeAt = 0) {
     syncServerUI();
     const next = idx + 1;
     if (auto && next < currentStreams.length) {
-      statusEl.textContent = `${stream.providerName} failed — trying next server...`;
+      statusEl.textContent = '';
       playStream(currentStreams[next], next, true);
     } else {
-      statusEl.textContent = 'stream error — try another server';
+      statusEl.textContent = '';
     }
   };
   const stall = setTimeout(fail, 15000);
   if (resumeAt) video.addEventListener('loadedmetadata', () => { if (token === playToken) video.currentTime = resumeAt; }, { once: true });
   video.addEventListener('playing', () => { clearTimeout(stall); statusEl.textContent = ''; }, { once: true });
   video.addEventListener('error', fail, { once: true });
-
-  // Nudge a stalled stream forward and back to encourage playback to resume.
-  let bufferTimer = null;
-  let nudgeTimer = null;
-  const clearBufferTimers = () => {
-    clearTimeout(bufferTimer);
-    clearTimeout(nudgeTimer);
-    bufferTimer = nudgeTimer = null;
-  };
-  const onWaiting = () => {
-    clearTimeout(bufferTimer);
-    bufferTimer = setTimeout(() => {
-      if (token !== playToken || video.paused || !Number.isFinite(video.currentTime)) return;
-      const originalTime = video.currentTime;
-      const target = Math.min(originalTime + 1, Number.isFinite(video.duration) ? video.duration : originalTime + 1);
-      if (target <= originalTime) return;
-      try {
-        video.currentTime = target;
-        nudgeTimer = setTimeout(() => {
-          if (token === playToken && !video.paused) {
-            try { video.currentTime = originalTime; } catch {}
-          }
-        }, 250);
-      } catch {}
-    }, 2200);
-  };
-  const onPlaying = () => clearBufferTimers();
-  video.addEventListener('waiting', onWaiting);
-  video.addEventListener('stalled', onWaiting);
-  video.addEventListener('playing', onPlaying);
-  video._clearBufferTimers = clearBufferTimers;
 
   const checkLength = () => {
     if (token !== playToken) return video.removeEventListener('durationchange', checkLength);
@@ -1043,7 +1028,7 @@ function playStream(stream, idx, auto = false, resumeAt = 0) {
     video.play().catch(() => {});
     fileQuality(stream, idx);
   }
-  statusEl.textContent = 'loading...';
+  statusEl.textContent = '';
 }
 
 function qualityNum(s) {
@@ -1066,11 +1051,7 @@ function renderServerBar(streams) {
     best.set(key, pick);
   }
   const unique = [...best.values()];
-  const count = {};
-  for (const s of unique) {
-    count[s.providerName] = (count[s.providerName] || 0) + 1;
-    s.label = `Server ${unique.indexOf(s) + 1}`;
-  }
+  unique.forEach((s, i) => { s.label = `Server ${i + 1}`; });
 
   currentStreams = unique;
   syncServerUI();
@@ -1095,10 +1076,52 @@ async function scrapeEach(path, onStreams) {
   }));
 }
 
+// Community-maintained, episode-specific opening/ending timestamps from AniSkip.
+// AniList is used to translate the title shown by TMDB into a MyAnimeList ID.
+const aniSkipCache = new Map();
+async function findAnimeMalId(title) {
+  const query = `query ($search: String) { Media(search: $search, type: ANIME) { idMal title { romaji english native } } }`;
+  const response = await fetch('https://graphql.anilist.co', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+    body: JSON.stringify({ query, variables: { search: title } })
+  });
+  if (!response.ok) throw new Error('Anime title lookup failed');
+  const data = await response.json();
+  const media = data?.data?.Media;
+  return media?.idMal || null;
+}
+async function fetchAnimeSkipTimes(title, episode, duration) {
+  const key = `${title.toLowerCase()}|${episode}|${Math.round(duration || 0)}`;
+  if (aniSkipCache.has(key)) return aniSkipCache.get(key);
+  const task = (async () => {
+    const malId = await findAnimeMalId(title);
+    if (!malId) return { op: null, ed: null };
+    const params = new URLSearchParams({ types: 'op,ed,mixed-op,mixed-ed', episodeLength: String(Math.round(duration || 0)) });
+    const response = await fetch(`https://api.aniskip.com/v2/skip-times/${malId}/${episode}?${params}`);
+    if (!response.ok) return { op: null, ed: null };
+    const data = await response.json();
+    const result = { op: null, ed: null };
+    for (const item of (data.results || [])) {
+      const type = item.skipType;
+      const key = type === 'op' || type === 'mixed-op' ? 'op' : type === 'ed' || type === 'mixed-ed' ? 'ed' : null;
+      const start = Number(item.interval?.startTime), end = Number(item.interval?.endTime);
+      if (key && Number.isFinite(start) && Number.isFinite(end) && end > start && (!result[key] || (end - start) > (result[key].end - result[key].start))) {
+        result[key] = { start, end };
+      }
+    }
+    return result;
+  })();
+  aniSkipCache.set(key, task);
+  try { return await task; } catch { aniSkipCache.delete(key); return { op: null, ed: null }; }
+}
+
 async function watchContent(id, type, title, season, episode) {
   const overlay = $('playerOverlay');
+  overlay.classList.remove('top-hidden');
   const statusEl = $('playerStatus');
   const nowPlaying = $('nowPlaying');
+  detectedSkipTimes = { op: null, ed: null };
+  setSkipButtons();
 
   overlay.classList.add('active');
   nowPlaying.textContent = type === 'tv' ? `${title} S${season}E${episode}` : title;
@@ -1119,6 +1142,26 @@ async function watchContent(id, type, title, season, episode) {
     expectedMin = (type === 'movie' ? info.runtime : info.episodes?.find(e => e.episode_number === episode)?.runtime) || 0;
   } catch {}
   if (path !== currentPath) return;
+
+  // Wait for the actual video duration so AniSkip can select timestamps for this encode.
+  const skipToken = path;
+  const videoForSkips = $('videoPlayer');
+  const loadEpisodeSkips = async () => {
+    if (!Number.isFinite(videoForSkips.duration) || videoForSkips.duration <= 0) return;
+    const duration = videoForSkips.duration;
+    const times = await fetchAnimeSkipTimes(title, Number(episode) || 1, duration);
+    if (currentPath !== skipToken || $('playerOverlay').classList.contains('active') === false) return;
+    detectedSkipTimes = times;
+    $('skipIntro').hidden = !times.op;
+    $('skipOutro').hidden = !times.ed;
+    if (times.op) $('skipIntro').textContent = 'Skip Intro';
+    if (times.ed) $('skipOutro').textContent = 'Skip Outro';
+    videoForSkips.removeEventListener('loadedmetadata', loadEpisodeSkips);
+    videoForSkips.removeEventListener('durationchange', loadEpisodeSkips);
+  };
+  videoForSkips.addEventListener('loadedmetadata', loadEpisodeSkips);
+  videoForSkips.addEventListener('durationchange', loadEpisodeSkips);
+  if (Number.isFinite(videoForSkips.duration) && videoForSkips.duration > 0) loadEpisodeSkips();
 
   let started = false;
   const found = [];

@@ -729,8 +729,8 @@ function savePrefs(patch) {
   };
   let hide, click, topHide;
   const overlay = $('playerOverlay');
-  const showTopBar = () => { overlay.classList.remove('top-hidden'); clearTimeout(topHide); topHide = setTimeout(() => { if ($('playerOverlay').classList.contains('active')) overlay.classList.add('top-hidden'); }, 2500); };
-  const wake = () => { stage.classList.remove('idle'); showTopBar(); clearTimeout(hide); hide = setTimeout(() => { if (!v.paused && $('serverMenu').hidden && $('menu').hidden) stage.classList.add('idle'); }, 2500); };
+  const showTopBar = () => { overlay.classList.remove('top-hidden'); clearTimeout(topHide); topHide = setTimeout(() => { if ($('playerOverlay').classList.contains('active')) overlay.classList.add('top-hidden'); }, 5000); };
+  const wake = () => { stage.classList.remove('idle'); showTopBar(); clearTimeout(hide); hide = setTimeout(() => { if (!v.paused && !$('seek').matches(':active') && !stage.classList.contains('previewing') && $('serverMenu').hidden && $('menu').hidden) stage.classList.add('idle'); }, 5000); };
   const pop = t => { const p = $('pop'); p.textContent = t; p.classList.remove('go'); void p.offsetWidth; p.classList.add('go'); wake(); };
   const tap = () => { if (!loaded()) return; pop(v.paused ? 'Play' : 'Pause'); v.paused ? v.play().catch(() => {}) : v.pause(); };
   const jump = n => { if (!loaded()) return; v.currentTime = Math.max(0, v.currentTime + n); pop((n > 0 ? '+' : '−') + Math.abs(n) + 's'); };
@@ -796,10 +796,23 @@ function savePrefs(patch) {
       previewHls = new Hls({ enableWorker: true, lowLatencyMode: false, maxBufferLength: 3, maxMaxBufferLength: 6, backBufferLength: 0, manifestLoadingMaxRetry: 1, levelLoadingMaxRetry: 1, fragLoadingMaxRetry: 1 });
       previewHls.loadSource(previewUrl); previewHls.attachMedia(previewVideo);
     } else { previewVideo.src = previewUrl; }
-    previewVideo.onloadedmetadata = () => { previewReady = true; };
+    previewVideo.onloadedmetadata = () => { previewReady = true; seekPreviewTo(); };
     previewVideo.onerror = () => { previewReady = false; };
   };
   window.refreshSeekPreview = resetPreviewSource;
+  const drawPreview = () => { try { previewCtx.drawImage(previewVideo, 0, 0, previewCanvas.width, previewCanvas.height); } catch (_) {} };
+  let wantedTime = null, previewHideTimer = 0;
+  const seekPreviewTo = () => {
+    if (wantedTime === null || !previewReady || !Number.isFinite(previewVideo.duration)) return;
+    if (previewVideo.readyState < 2 || Math.abs(previewVideo.currentTime - wantedTime) > 1.2) {
+      previewTarget = wantedTime;
+      try { previewVideo.currentTime = Math.min(wantedTime, Math.max(0, previewVideo.duration - .15)); } catch (_) {}
+    } else drawPreview();
+  };
+  // Keep the loaded preview between hovers; reload only for a new source or after an error.
+  const ensurePreviewSource = () => {
+    if (currentStream && (proxyUrl(currentStream) !== previewUrl || !previewVideo.getAttribute('src') && !previewHls || previewVideo.error)) resetPreviewSource();
+  };
   const positionPreview = (e) => {
     const r = seekEl.getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
@@ -810,22 +823,19 @@ function savePrefs(patch) {
     const x = Math.max(half, Math.min(r.width - half, ratio * r.width));
     previewBox.style.left = x + 'px';
     $('seekPreviewTime').textContent = previewFmt(target);
+    if (wantedTime === null || Math.abs(wantedTime - target) > 10) previewCtx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+    wantedTime = target;
     clearTimeout(previewTimer);
-    previewTimer = setTimeout(() => {
-      if (!previewReady || !Number.isFinite(previewVideo.duration)) return;
-      if (Math.abs(previewVideo.currentTime - target) > 1.2) {
-        previewTarget = target;
-        try { previewVideo.currentTime = Math.min(target, Math.max(0, previewVideo.duration - .15)); } catch (_) {}
-      } else {
-        try { previewCtx.drawImage(previewVideo, 0, 0, 240, 135); } catch (_) {}
-      }
-    }, 100);
+    previewTimer = setTimeout(seekPreviewTo, 100);
   };
-  previewVideo.addEventListener('seeked', () => { try { previewCtx.drawImage(previewVideo, 0, 0, 240, 135); } catch (_) {} });
-  seekEl.addEventListener('pointerenter', resetPreviewSource);
+  previewVideo.addEventListener('seeked', drawPreview);
+  previewVideo.addEventListener('loadeddata', seekPreviewTo);
+  v.addEventListener('playing', ensurePreviewSource);
+  seekEl.addEventListener('pointerenter', ensurePreviewSource);
   seekEl.addEventListener('pointermove', positionPreview);
-  seekEl.addEventListener('pointerleave', () => { clearTimeout(previewTimer); previewBox.style.display = 'none'; });
-  seekEl.addEventListener('pointerenter', () => { previewBox.style.display = 'block'; });
+  seekEl.addEventListener('pointerleave', () => { clearTimeout(previewHideTimer); previewHideTimer = setTimeout(() => { previewBox.style.display = 'none'; stage.classList.remove('previewing'); wake(); }, 1200); });
+  seekEl.addEventListener('pointerenter', () => { clearTimeout(previewHideTimer); previewBox.style.display = 'block'; stage.classList.add('previewing'); });
+  seekEl.addEventListener('pointerdown', positionPreview);
   drag($('vol'), volume);
   const arrows = (el, fn) => el.onkeydown = e => { const d = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[e.key]; if (d) { e.preventDefault(); e.stopPropagation(); fn(d); } };
   arrows($('seek'), d => jump(d * 10)); arrows($('vol'), d => volume(v.volume + d * .1));
@@ -1052,7 +1062,7 @@ function playStream(stream, idx, auto = false, resumeAt = 0) {
   video.addEventListener('waiting', () => {
     clearTimeout(video._bufferTimer);
     video._bufferTimer = setTimeout(() => {
-      if (token !== playToken || video.paused || video.readyState >= 3) return;
+      if (token !== playToken || video.paused || video.seeking || video.readyState >= 3) return;
       const next = idx + 1;
       if (next < currentStreams.length) {
         const at = Number.isFinite(video.currentTime) ? video.currentTime : 0;
@@ -1065,7 +1075,7 @@ function playStream(stream, idx, auto = false, resumeAt = 0) {
   video.addEventListener('stalled', () => {
     if (!video.paused && !video._bufferTimer) {
       video._bufferTimer = setTimeout(() => {
-        if (token !== playToken || video.paused || video.readyState >= 3) return;
+        if (token !== playToken || video.paused || video.seeking || video.readyState >= 3) return;
         const next = idx + 1;
         if (next < currentStreams.length) {
           const at = Number.isFinite(video.currentTime) ? video.currentTime : 0;
@@ -1193,6 +1203,7 @@ async function watchContent(id, type, title, season, episode) {
     ? `/api/stream/movie/${id}`
     : `/api/stream/tv/${id}/${season}/${episode}`;
   currentPath = path;
+  window.loadSkipTimes?.(id, type, season, episode);
   currentStream = null;
 
   expectedMin = 0;
@@ -1315,6 +1326,139 @@ function setPlayerColor(c) {
 }
 setPlayerColor(store('playerColor') || '#ffffff');
 $('playerColor').oninput = e => { setPlayerColor(e.target.value); store('playerColor', e.target.value); };
+</script>
+<style>
+#skipBtn{position:absolute;right:20px;bottom:104px;z-index:35;font:700 14px/1 inherit;font-family:inherit;color:#06070a;background:#fff;border:0;border-radius:8px;padding:12px 18px;cursor:pointer;box-shadow:0 6px 20px #0009}
+#skipBtn[hidden]{display:none}
+#stage.previewing #skipBtn{visibility:hidden}
+#seek i .skipMark{position:absolute;top:0;bottom:0;background:#ffd60a;pointer-events:none}
+</style>
+<script>
+// Anime skip intro / outro. Times come from AniSkip (keyed by MyAnimeList ID); AniList supplies that ID.
+(() => {
+  const v = $('videoPlayer'), bar = $('seek').querySelector('i');
+  const btnEl = document.createElement('button');
+  btnEl.id = 'skipBtn'; btnEl.type = 'button'; btnEl.hidden = true;
+  $('stage').append(btnEl);
+
+  let token = 0, target = null, times = [], askedFor = 0, active = null;
+  const cache = new Map();
+  const DAY = 864e5;
+  const norm = s => (s || '').toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]/gu, '');
+
+  const draw = () => {
+    bar.querySelectorAll('.skipMark').forEach(m => m.remove());
+    const d = v.duration;
+    if (!Number.isFinite(d) || !d) return;
+    for (const t of times) {
+      const m = document.createElement('span');
+      m.className = 'skipMark';
+      m.style.left = t.start / d * 100 + '%';
+      m.style.width = (Math.min(t.end, d) - t.start) / d * 100 + '%';
+      bar.append(m);
+    }
+  };
+
+  const reset = () => { token++; target = null; times = []; askedFor = 0; active = null; btnEl.hidden = true; draw(); };
+
+  async function findEpisode(showId, season, episode) {
+    const show = await tmdb(`tv/${showId}`);
+    const numbers = (show.seasons || []).map(s => s.season_number).filter(n => n > 0 && n <= season);
+    const seasons = await Promise.all(numbers.map(n => tmdb(`tv/${showId}/season/${n}`)));
+    const all = seasons.flatMap((s, i) => (s.episodes || []).map(e => ({ s: numbers[i], e: e.episode_number, date: Date.parse(e.air_date) })))
+      .sort((a, b) => a.s - b.s || a.e - b.e);
+    const here = all.findIndex(x => x.s === season && x.e === episode);
+    if (here < 0 || !all[here].date) return null;
+    const air = all[here].date;
+    const stamp = d => d?.year ? Date.UTC(d.year, (d.month || 1) - 1, d.day || 1) : null;
+    const names = [show.name, show.original_name].filter(Boolean);
+    const query = 'query($q:String){Page(perPage:40){media(search:$q,type:ANIME,format_in:[TV,ONA],sort:SEARCH_MATCH){idMal duration title{romaji english native} synonyms startDate{year month day} endDate{year month day}}}}';
+
+    for (const name of names) {
+      const res = await fetch('https://graphql.anilist.co', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ query, variables: { q: name } })
+      });
+      if (!res.ok) continue;
+      const media = (await res.json()).data?.Page?.media || [];
+      const match = media.filter(m => {
+        const titles = [m.title.romaji, m.title.english, m.title.native, ...(m.synonyms || [])].map(norm);
+        const start = stamp(m.startDate), end = stamp(m.endDate);
+        return m.idMal && (!m.duration || m.duration >= 15) && start !== null
+          && start <= air + 2 * DAY && (end === null || end >= air - 2 * DAY)
+          && names.some(n => norm(n) && titles.some(t => t.includes(norm(n))));
+      }).sort((a, b) => stamp(b.startDate) - stamp(a.startDate))[0];
+      if (match) {
+        // MAL numbers each cour or season from 1, so count from that entry's first air date.
+        const from = stamp(match.startDate) - 2 * DAY;
+        const number = all.slice(0, here + 1).filter(x => x.date >= from).length;
+        return { mal: match.idMal, number };
+      }
+    }
+    return null;
+  }
+
+  async function askAniSkip({ mal, number }, length) {
+    const url = `https://api.aniskip.com/v2/skip-times/${mal}/${number}?types[]=op&types[]=ed&types[]=mixed-op&types[]=mixed-ed&episodeLength=`;
+    const get = async len => {
+      const res = await fetch(url + len);
+      if (res.status === 404) return [];
+      if (!res.ok) throw new Error('AniSkip ' + res.status);
+      return (await res.json()).results || [];
+    };
+    let found = await get(length.toFixed(3));
+    // Fallback: any submission, but only from a cut close to this video's length.
+    if (!found.length) found = (await get(0)).filter(r => Math.abs(r.episodeLength - length) < 30);
+    const out = [];
+    for (const [type, label] of [['op', 'Skip intro'], ['ed', 'Skip outro']]) {
+      const r = found.find(x => x.skipType.endsWith(type));
+      if (r && r.interval.endTime > r.interval.startTime && r.interval.startTime < length)
+        out.push({ start: r.interval.startTime, end: r.interval.endTime, label });
+    }
+    return out;
+  }
+
+  async function load() {
+    const d = v.duration;
+    if (!target || !Number.isFinite(d) || d < 60 || Math.abs(d - askedFor) < 2) return draw();
+    askedFor = d;
+    const mine = token, want = target;
+    times = []; draw();
+    try {
+      const key = want.join(':');
+      if (!cache.has(key)) cache.set(key, await findEpisode(...want));
+      const ep = cache.get(key);
+      const result = ep ? await askAniSkip(ep, d) : [];
+      if (mine !== token || askedFor !== d) return;
+      times = result; draw(); tick();
+    } catch (e) {
+      console.warn('Skip times unavailable:', e.message);
+      if (mine === token) askedFor = 0;
+    }
+  }
+
+  const tick = () => {
+    active = times.find(t => v.currentTime >= t.start && v.currentTime < t.end - 1) || null;
+    btnEl.hidden = !active;
+    if (active) btnEl.textContent = active.label;
+  };
+
+  btnEl.onclick = () => {
+    if (!active) return;
+    v.currentTime = Math.min(active.end, v.duration - .3);
+    btnEl.hidden = true;
+  };
+  v.addEventListener('durationchange', load);
+  v.addEventListener('timeupdate', tick);
+  v.addEventListener('emptied', () => { btnEl.hidden = true; draw(); });
+  $('playerClose').addEventListener('click', reset);
+
+  window.loadSkipTimes = (id, type, season, episode) => {
+    reset();
+    if (type === 'tv') target = [id, season, episode];
+  };
+})();
 </script>
 </body>
 </html>

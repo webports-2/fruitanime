@@ -139,7 +139,11 @@ main.typing *{animation:none!important}
 .track i{position:relative;width:100%;height:4px;border-radius:4px;background:linear-gradient(90deg,#fff var(--p),#555 var(--p))}
 .track i::after{content:"";position:absolute;left:var(--p);top:50%;width:13px;height:13px;border-radius:50%;background:#fff;transform:translate(-50%,-50%)}
 .track:hover i{height:7px}
-#seek{width:100%;margin:0 8px}
+#seek{width:100%;margin:0 8px;position:relative}
+#seekPreview{position:absolute;left:0;bottom:23px;display:none;z-index:30;width:180px;padding:4px;background:#090a0d;border:1px solid #ffffff55;border-radius:8px;box-shadow:0 8px 24px #000b;pointer-events:none;transform:translateX(-50%)}
+#seekPreview canvas{display:block;width:172px;height:97px;object-fit:cover;border-radius:5px;background:#17191f}
+#seekPreviewTime{display:block;text-align:center;font-size:11px;color:#fff;padding-top:2px}
+#seek:hover #seekPreview{display:block}
 #vol{width:72px;margin-right:8px;--p:100%}
 #serverWrap{position:relative;display:inline-flex!important;align-items:center;visibility:visible!important;opacity:1!important}
 #serverPick{display:inline-flex;align-items:center;gap:6px;max-width:190px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -229,12 +233,10 @@ body.detail>#searchbar{display:none}
       <video id="videoPlayer" autoplay playsinline></video>
       <div id="pop" aria-hidden="true"></div>
       <div class="bar">
-        <div id="seek" class="track" role="slider" tabindex="0" aria-label="Seek"><i></i></div>
+        <div id="seek" class="track" role="slider" tabindex="0" aria-label="Seek"><i></i><div id="seekPreview" aria-hidden="true"><canvas id="seekCanvas" width="240" height="135"></canvas><span id="seekPreviewTime">0:00</span></div></div>
         <button id="play" aria-label="Play"><svg viewBox="0 0 24 24"><path d="M8 5.500v13l10.500-6.500z"/></svg></button>
         <button id="back" aria-label="Back 10 seconds"><svg viewBox="0 0 24 24"><path d="M11 7v10l-7-5zM20 7v10l-7-5z"/></svg></button>
         <button id="fwd" aria-label="Skip 10 seconds"><svg viewBox="0 0 24 24"><path d="M4 7v10l7-5zM13 7v10l7-5z"/></svg></button>
-        <button id="skipIntro" type="button" hidden>Skip Intro</button>
-        <button id="skipOutro" type="button" hidden>Skip Outro</button>
         <button id="mute" aria-label="Mute"><svg viewBox="0 0 24 24"><path d="M4 9.500h3l5-4v13l-5-4H4z"/><path fill="none" d="M15.500 9q2.500 3 0 6M18.500 6.500q4.500 5.500 0 11"/></svg></button>
         <div id="vol" class="track" role="slider" tabindex="0" aria-label="Volume"><i></i></div>
         <span id="time">0:00 / 0:00</span>
@@ -712,16 +714,6 @@ function savePrefs(patch) {
   store('playerPrefs', prefs);
 }
 
-// Shared episode skip data: watchContent() loads it and the player controls consume it.
-let detectedSkipTimes = { op: null, ed: null };
-const setSkipButtons = () => {
-  const intro = $('skipIntro'), outro = $('skipOutro');
-  intro.hidden = false; outro.hidden = false;
-  intro.disabled = !detectedSkipTimes.op; outro.disabled = !detectedSkipTimes.ed;
-  intro.title = detectedSkipTimes.op ? 'Skip to the end of the detected opening' : 'Opening timestamps are not available for this episode';
-  outro.title = detectedSkipTimes.ed ? 'Skip to the end of the detected ending' : 'Ending timestamps are not available for this episode';
-};
-
 // Player controls
 (() => {
   const v = $('videoPlayer'), stage = $('stage');
@@ -772,9 +764,6 @@ const setSkipButtons = () => {
   stage.onpointermove = stage.onpointerdown = wake;
   document.addEventListener('pointermove', e => { if (overlay.classList.contains('active') && e.clientY <= 60) showTopBar(); });
   $('playerClose').addEventListener('click', () => { overlay.classList.remove('top-hidden'); clearTimeout(topHide); });
-  $('skipIntro').onclick = () => { const t = detectedSkipTimes.op; if (loaded() && t) { v.currentTime = Math.min(t.end, Number.isFinite(v.duration) ? v.duration : t.end); pop('Intro skipped'); } };
-  $('skipOutro').onclick = () => { const t = detectedSkipTimes.ed; if (loaded() && t) { v.currentTime = Math.min(t.end, Number.isFinite(v.duration) ? v.duration : t.end); pop('Outro skipped'); } };
-  setSkipButtons();
   stage.addEventListener('focusin', wake);
   v.onclick = () => { clearTimeout(click); click = setTimeout(tap, 220); };
   v.ondblclick = e => { clearTimeout(click); const r = v.getBoundingClientRect(), x = (e.clientX - r.left) / r.width; x < .33 ? jump(-10) : x > .67 ? jump(10) : full(); };
@@ -786,6 +775,57 @@ const setSkipButtons = () => {
   };
   const volume = n => { v.muted = false; v.volume = Math.min(1, Math.max(0, n)); };
   drag($('seek'), n => { if (Number.isFinite(v.duration)) { v.currentTime = n * v.duration; update(); } });
+
+  // Hover thumbnails: use a separate muted preview decoder so scrubbing never interrupts playback.
+  const seekEl = $('seek'), previewBox = $('seekPreview'), previewCanvas = $('seekCanvas');
+  const previewCtx = previewCanvas.getContext('2d');
+  const previewVideo = document.createElement('video');
+  previewVideo.muted = true; previewVideo.playsInline = true; previewVideo.preload = 'metadata';
+  previewVideo.style.cssText = 'position:fixed;left:-10000px;top:-10000px;width:2px;height:2px;opacity:0;pointer-events:none';
+  document.body.append(previewVideo);
+  let previewHls = null, previewReady = false, previewTarget = -1, previewTimer = 0, previewUrl = '';
+  const previewFmt = fmt;
+  const resetPreviewSource = () => {
+    previewReady = false; previewTarget = -1;
+    if (previewHls) { previewHls.destroy(); previewHls = null; }
+    previewVideo.pause(); previewVideo.removeAttribute('src'); previewVideo.load();
+    const stream = currentStream;
+    if (!stream) return;
+    previewUrl = proxyUrl(stream);
+    if (stream.type === 'hls' && window.Hls && Hls.isSupported()) {
+      previewHls = new Hls({ enableWorker: true, lowLatencyMode: false, maxBufferLength: 3, maxMaxBufferLength: 6, backBufferLength: 0, manifestLoadingMaxRetry: 1, levelLoadingMaxRetry: 1, fragLoadingMaxRetry: 1 });
+      previewHls.loadSource(previewUrl); previewHls.attachMedia(previewVideo);
+    } else { previewVideo.src = previewUrl; }
+    previewVideo.onloadedmetadata = () => { previewReady = true; };
+    previewVideo.onerror = () => { previewReady = false; };
+  };
+  window.refreshSeekPreview = resetPreviewSource;
+  const positionPreview = (e) => {
+    const r = seekEl.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+    const duration = Number.isFinite(v.duration) ? v.duration : 0;
+    if (!duration) return;
+    const target = ratio * duration;
+    const half = 90;
+    const x = Math.max(half, Math.min(r.width - half, ratio * r.width));
+    previewBox.style.left = x + 'px';
+    $('seekPreviewTime').textContent = previewFmt(target);
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(() => {
+      if (!previewReady || !Number.isFinite(previewVideo.duration)) return;
+      if (Math.abs(previewVideo.currentTime - target) > 1.2) {
+        previewTarget = target;
+        try { previewVideo.currentTime = Math.min(target, Math.max(0, previewVideo.duration - .15)); } catch (_) {}
+      } else {
+        try { previewCtx.drawImage(previewVideo, 0, 0, 240, 135); } catch (_) {}
+      }
+    }, 100);
+  };
+  previewVideo.addEventListener('seeked', () => { try { previewCtx.drawImage(previewVideo, 0, 0, 240, 135); } catch (_) {} });
+  seekEl.addEventListener('pointerenter', resetPreviewSource);
+  seekEl.addEventListener('pointermove', positionPreview);
+  seekEl.addEventListener('pointerleave', () => { clearTimeout(previewTimer); previewBox.style.display = 'none'; });
+  seekEl.addEventListener('pointerenter', () => { previewBox.style.display = 'block'; });
   drag($('vol'), volume);
   const arrows = (el, fn) => el.onkeydown = e => { const d = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[e.key]; if (d) { e.preventDefault(); e.stopPropagation(); fn(d); } };
   arrows($('seek'), d => jump(d * 10)); arrows($('vol'), d => volume(v.volume + d * .1));
@@ -841,6 +881,7 @@ function cleanupPlayer() {
   video.removeAttribute('src');
   video.load();
   if (video._hls) { video._hls.destroy(); video._hls = null; }
+  if (window.refreshSeekPreview) window.refreshSeekPreview();
 }
 
 function proxyUrl(stream) {
@@ -974,6 +1015,7 @@ function syncServerUI() {
 function playStream(stream, idx, auto = false, resumeAt = 0) {
   cleanupPlayer();
   currentStream = stream;
+  if (typeof window.refreshSeekPreview === 'function') window.refreshSeekPreview();
   if (stream?.label) savePrefs({ serverLabel: stream.label });
   showQuality([]);
   const video = $('videoPlayer');
@@ -999,7 +1041,7 @@ function playStream(stream, idx, auto = false, resumeAt = 0) {
       statusEl.textContent = '';
     }
   };
-  const stall = setTimeout(fail, 10000);
+  const stall = setTimeout(fail, 4000);
   if (resumeAt) video.addEventListener('loadedmetadata', () => { if (token === playToken) video.currentTime = resumeAt; }, { once: true });
   video.addEventListener('playing', () => {
     clearTimeout(stall);
@@ -1018,7 +1060,7 @@ function playStream(stream, idx, auto = false, resumeAt = 0) {
       } else if (video._hls) {
         try { video._hls.startLoad(-1); video._hls.recoverMediaError(); } catch (_) {}
       }
-    }, 5000);
+    }, 1000);
   });
   video.addEventListener('stalled', () => {
     if (!video.paused && !video._bufferTimer) {
@@ -1031,7 +1073,7 @@ function playStream(stream, idx, auto = false, resumeAt = 0) {
         } else if (video._hls) {
           try { video._hls.startLoad(-1); video._hls.recoverMediaError(); } catch (_) {}
         }
-      }, 5000);
+      }, 1000);
     }
   });
   video.addEventListener('error', fail, { once: true });
@@ -1056,9 +1098,9 @@ function playStream(stream, idx, auto = false, resumeAt = 0) {
         enableWorker: true,
         lowLatencyMode: false,
         startFragPrefetch: true,
-        maxBufferLength: 12,
-        maxMaxBufferLength: 24,
-        maxBufferSize: 30 * 1000 * 1000,
+        maxBufferLength: 6,
+        maxMaxBufferLength: 12,
+        maxBufferSize: 20 * 1000 * 1000,
         maxBufferHole: 0.5,
         nudgeMaxRetry: 5,
         manifestLoadingMaxRetry: 3,
@@ -1134,53 +1176,11 @@ async function scrapeEach(path, onStreams) {
   }));
 }
 
-// Community-maintained, episode-specific opening/ending timestamps from AniSkip.
-// AniList is used to translate the title shown by TMDB into a MyAnimeList ID.
-const aniSkipCache = new Map();
-async function findAnimeMalId(title) {
-  const query = `query ($search: String) { Media(search: $search, type: ANIME) { idMal title { romaji english native } } }`;
-  const response = await fetch('https://graphql.anilist.co', {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-    body: JSON.stringify({ query, variables: { search: title } })
-  });
-  if (!response.ok) throw new Error('Anime title lookup failed');
-  const data = await response.json();
-  const media = data?.data?.Media;
-  return media?.idMal || null;
-}
-async function fetchAnimeSkipTimes(title, episode, duration) {
-  const key = `${title.toLowerCase()}|${episode}|${Math.round(duration || 0)}`;
-  if (aniSkipCache.has(key)) return aniSkipCache.get(key);
-  const task = (async () => {
-    const malId = await findAnimeMalId(title);
-    if (!malId) return { op: null, ed: null };
-    const params = new URLSearchParams({ types: 'op,ed,mixed-op,mixed-ed', episodeLength: String(Math.round(duration || 0)) });
-    const response = await fetch(`https://api.aniskip.com/v2/skip-times/${malId}/${episode}?${params}`);
-    if (!response.ok) return { op: null, ed: null };
-    const data = await response.json();
-    const result = { op: null, ed: null };
-    for (const item of (data.results || [])) {
-      const type = item.skipType;
-      const key = type === 'op' || type === 'mixed-op' ? 'op' : type === 'ed' || type === 'mixed-ed' ? 'ed' : null;
-      const start = Number(item.interval?.startTime), end = Number(item.interval?.endTime);
-      if (key && Number.isFinite(start) && Number.isFinite(end) && end > start && (!result[key] || (end - start) > (result[key].end - result[key].start))) {
-        result[key] = { start, end };
-      }
-    }
-    return result;
-  })();
-  aniSkipCache.set(key, task);
-  try { return await task; } catch { aniSkipCache.delete(key); return { op: null, ed: null }; }
-}
-
 async function watchContent(id, type, title, season, episode) {
   const overlay = $('playerOverlay');
   overlay.classList.remove('top-hidden');
   const statusEl = $('playerStatus');
   const nowPlaying = $('nowPlaying');
-  detectedSkipTimes = { op: null, ed: null };
-  setSkipButtons();
-  if (type === 'movie') { $('skipIntro').hidden = true; $('skipOutro').hidden = true; }
 
   overlay.classList.add('active');
   nowPlaying.textContent = type === 'tv' ? `${title} S${season}E${episode}` : title;
@@ -1201,25 +1201,6 @@ async function watchContent(id, type, title, season, episode) {
     expectedMin = (type === 'movie' ? info.runtime : info.episodes?.find(e => e.episode_number === episode)?.runtime) || 0;
   } catch {}
   if (path !== currentPath) return;
-
-  // Wait for the actual video duration so AniSkip can select timestamps for this encode.
-  const skipToken = path;
-  const videoForSkips = $('videoPlayer');
-  const loadEpisodeSkips = async () => {
-    if (!Number.isFinite(videoForSkips.duration) || videoForSkips.duration <= 0) return;
-    const duration = videoForSkips.duration;
-    const times = await fetchAnimeSkipTimes(title, Number(episode) || 1, duration);
-    if (currentPath !== skipToken || $('playerOverlay').classList.contains('active') === false) return;
-    detectedSkipTimes = times;
-    setSkipButtons();
-    if (times.op) $('skipIntro').textContent = 'Skip Intro';
-    if (times.ed) $('skipOutro').textContent = 'Skip Outro';
-    videoForSkips.removeEventListener('loadedmetadata', loadEpisodeSkips);
-    videoForSkips.removeEventListener('durationchange', loadEpisodeSkips);
-  };
-  videoForSkips.addEventListener('loadedmetadata', loadEpisodeSkips);
-  videoForSkips.addEventListener('durationchange', loadEpisodeSkips);
-  if (Number.isFinite(videoForSkips.duration) && videoForSkips.duration > 0) loadEpisodeSkips();
 
   let started = false;
   const found = [];

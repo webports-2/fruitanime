@@ -813,6 +813,7 @@ let currentStream = null;
 
 function cleanupPlayer() {
   const video = $('videoPlayer');
+  if (video._clearBufferTimers) { video._clearBufferTimers(); video._clearBufferTimers = null; }
   video.pause();
   video.removeAttribute('src');
   video.load();
@@ -980,6 +981,37 @@ function playStream(stream, idx, auto = false, resumeAt = 0) {
   video.addEventListener('playing', () => { clearTimeout(stall); statusEl.textContent = ''; }, { once: true });
   video.addEventListener('error', fail, { once: true });
 
+  // Nudge a stalled stream forward and back to encourage playback to resume.
+  let bufferTimer = null;
+  let nudgeTimer = null;
+  const clearBufferTimers = () => {
+    clearTimeout(bufferTimer);
+    clearTimeout(nudgeTimer);
+    bufferTimer = nudgeTimer = null;
+  };
+  const onWaiting = () => {
+    clearTimeout(bufferTimer);
+    bufferTimer = setTimeout(() => {
+      if (token !== playToken || video.paused || !Number.isFinite(video.currentTime)) return;
+      const originalTime = video.currentTime;
+      const target = Math.min(originalTime + 1, Number.isFinite(video.duration) ? video.duration : originalTime + 1);
+      if (target <= originalTime) return;
+      try {
+        video.currentTime = target;
+        nudgeTimer = setTimeout(() => {
+          if (token === playToken && !video.paused) {
+            try { video.currentTime = originalTime; } catch {}
+          }
+        }, 250);
+      } catch {}
+    }, 2200);
+  };
+  const onPlaying = () => clearBufferTimers();
+  video.addEventListener('waiting', onWaiting);
+  video.addEventListener('stalled', onWaiting);
+  video.addEventListener('playing', onPlaying);
+  video._clearBufferTimers = clearBufferTimers;
+
   const checkLength = () => {
     if (token !== playToken) return video.removeEventListener('durationchange', checkLength);
     const min = video.duration / 60;
@@ -1037,7 +1069,7 @@ function renderServerBar(streams) {
   const count = {};
   for (const s of unique) {
     count[s.providerName] = (count[s.providerName] || 0) + 1;
-    s.label = s.providerName + (count[s.providerName] > 1 ? ' ' + count[s.providerName] : '');
+    s.label = `Server ${unique.indexOf(s) + 1}`;
   }
 
   currentStreams = unique;

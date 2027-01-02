@@ -712,6 +712,13 @@ function savePrefs(patch) {
   store('playerPrefs', prefs);
 }
 
+// Shared episode skip data: watchContent() loads it and the player controls consume it.
+let detectedSkipTimes = { op: null, ed: null };
+const setSkipButtons = () => {
+  $('skipIntro').hidden = !detectedSkipTimes.op;
+  $('skipOutro').hidden = !detectedSkipTimes.ed;
+};
+
 // Player controls
 (() => {
   const v = $('videoPlayer'), stage = $('stage');
@@ -762,11 +769,6 @@ function savePrefs(patch) {
   stage.onpointermove = stage.onpointerdown = wake;
   document.addEventListener('pointermove', e => { if (overlay.classList.contains('active') && e.clientY <= 60) showTopBar(); });
   $('playerClose').addEventListener('click', () => { overlay.classList.remove('top-hidden'); clearTimeout(topHide); });
-  let detectedSkipTimes = { op: null, ed: null };
-  const setSkipButtons = () => {
-    $('skipIntro').hidden = !detectedSkipTimes.op;
-    $('skipOutro').hidden = !detectedSkipTimes.ed;
-  };
   $('skipIntro').onclick = () => { const t = detectedSkipTimes.op; if (loaded() && t) { v.currentTime = Math.min(t.end, Number.isFinite(v.duration) ? v.duration : t.end); pop('Intro skipped'); } };
   $('skipOutro').onclick = () => { const t = detectedSkipTimes.ed; if (loaded() && t) { v.currentTime = Math.min(t.end, Number.isFinite(v.duration) ? v.duration : t.end); pop('Outro skipped'); } };
   setSkipButtons();
